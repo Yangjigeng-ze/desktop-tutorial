@@ -1,0 +1,33 @@
+name: gdrive-mirror
+on:
+  workflow_dispatch:
+    inputs:
+      file_id:
+        description: 'gdrive file id'
+        required: true
+      tag:
+        description: 'release tag'
+        required: true
+permissions:
+  contents: write
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install gdown
+        run: python -m pip install -U gdown requests
+      - name: download
+        run: |
+          mkdir -p dl
+          gdown --no-cookies --fuzzy "https://drive.google.com/uc?id=${{ inputs.file_id }}" -O dl/ 2>&1 | tee gdown.log
+          echo "----- files -----"
+          ls -l dl || true
+          du -sh dl || true
+          find dl -type f -exec sha256sum {} \; || true
+      - name: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete "${{ inputs.tag }}" --repo "${{ github.repository }}" --yes || true
+          gh release create "${{ inputs.tag }}" dl/* --repo "${{ github.repository }}" --title "mirror-${{ inputs.tag }}" --notes "auto mirror" || exit 1
