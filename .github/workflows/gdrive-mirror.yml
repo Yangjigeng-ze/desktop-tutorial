@@ -11,40 +11,31 @@ permissions:
 jobs:
   mirror:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - name: probe
-        run: |
-          FILE_ID=${{ inputs.file_id }}
-          mkdir -p dl
-          curl -sS -D hdr1.txt -c ck.txt -L --max-time 90 "https://drive.google.com/uc?export=download&id=$FILE_ID" -o page.html || true
-          echo "=== hdr1 ==="; cat hdr1.txt || true
-          echo "=== page bytes ==="; wc -c page.html || true
-          echo "=== title ==="; grep -oiE "<title>[^<]*" page.html || true
-          echo "=== confirm ==="; grep -oE "confirm=[0-9A-Za-z_-]+" page.html | head -3 || true
-          echo "=== dl-link ==="; grep -oiE "https://[a-z.]*googleusercontent.com/download[^\"']*" page.html | head -3 || true
       - name: download
         run: |
           FILE_ID=${{ inputs.file_id }}
-          CONFIRM=$(grep -oE "confirm=[0-9A-Za-z_-]+" page.html | head -1 | cut -d= -f2)
+          mkdir -p dl
+          curl -sS -c ck.txt -L --max-time 120 "https://drive.google.com/uc?export=download&id=$FILE_ID" -o probe.bin
+          echo "probe bytes: $(wc -c < probe.bin)"
+          CONFIRM=$(grep -aoE "confirm=[0-9A-Za-z_-]+" probe.bin | head -1 | cut -d= -f2)
           if [ -z "$CONFIRM" ]; then CONFIRM=t; fi
           echo "CONFIRM=$CONFIRM"
-          curl -L -b ck.txt -D hdr2.txt --retry 3 --max-time 3600 -o dl/pkg.bin \
+          curl -L -b ck.txt -D hdr2.txt --retry 3 --max-time 7200 -o dl/pkg.bin \
             "https://drive.usercontent.google.com/download?id=$FILE_ID&export=download&confirm=$CONFIRM"
-          echo "=== hdr2 ==="; cat hdr2.txt
-          ls -l dl; du -h dl/pkg.bin; sha256sum dl/pkg.bin
-          echo "MAGIC:"; head -c 8 dl/pkg.bin | xxd
-      - name: rename
-        run: |
-          NAME=$(grep -i "content-disposition" hdr2.txt | sed -n 's/.*filename=\"\([^\"]*\)\".*/\1/p' | head -1)
-          echo "NAME=$NAME"
-          if [ -z "$NAME" ]; then NAME="package.bin"; fi
-          mv dl/pkg.bin "dl/$NAME"
+          ORIG=$(grep -ai "content-disposition" hdr2.txt | sed -n 's/.*filename=\"\([^\"]*\)\".*/\1/p' | head -1)
+          echo "ORIG_NAME=$ORIG"
+          ls -l dl/pkg.bin
+          du -h dl/pkg.bin
+          sha256sum dl/pkg.bin
+          head -c 4 dl/pkg.bin | xxd
+          mv dl/pkg.bin dl/projelek-resource-pack.zip
           ls -l dl
       - name: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete "${{ inputs.tag }}" --repo "${{ github.repository }}" --yes || true
-          gh release create "${{ inputs.tag }}" dl/* --repo "${{ github.repository }}" --title "mirror-${{ inputs.tag }}" --notes "auto mirror"
+          gh release create "${{ inputs.tag }}" dl/projelek-resource-pack.zip --repo "${{ github.repository }}" --title "mirror-${{ inputs.tag }}" --notes "auto mirror"
