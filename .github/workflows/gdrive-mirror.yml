@@ -3,31 +3,48 @@ on:
   workflow_dispatch:
     inputs:
       file_id:
-        description: 'gdrive file id'
         required: true
       tag:
-        description: 'release tag'
         required: true
 permissions:
   contents: write
 jobs:
   mirror:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - name: install gdown
-        run: python -m pip install -U gdown requests
+      - name: probe
+        run: |
+          FILE_ID=${{ inputs.file_id }}
+          mkdir -p dl
+          curl -sS -D hdr1.txt -c ck.txt -L --max-time 90 "https://drive.google.com/uc?export=download&id=$FILE_ID" -o page.html || true
+          echo "=== hdr1 ==="; cat hdr1.txt || true
+          echo "=== page bytes ==="; wc -c page.html || true
+          echo "=== title ==="; grep -oiE "<title>[^<]*" page.html || true
+          echo "=== confirm ==="; grep -oE "confirm=[0-9A-Za-z_-]+" page.html | head -3 || true
+          echo "=== dl-link ==="; grep -oiE "https://[a-z.]*googleusercontent.com/download[^\"']*" page.html | head -3 || true
       - name: download
         run: |
-          mkdir -p dl
-          gdown --no-cookies --fuzzy "https://drive.google.com/uc?id=${{ inputs.file_id }}" -O dl/ 2>&1 | tee gdown.log
-          echo "----- files -----"
-          ls -l dl || true
-          du -sh dl || true
-          find dl -type f -exec sha256sum {} \; || true
+          FILE_ID=${{ inputs.file_id }}
+          CONFIRM=$(grep -oE "confirm=[0-9A-Za-z_-]+" page.html | head -1 | cut -d= -f2)
+          if [ -z "$CONFIRM" ]; then CONFIRM=t; fi
+          echo "CONFIRM=$CONFIRM"
+          curl -L -b ck.txt -D hdr2.txt --retry 3 --max-time 3600 -o dl/pkg.bin \
+            "https://drive.usercontent.google.com/download?id=$FILE_ID&export=download&confirm=$CONFIRM"
+          echo "=== hdr2 ==="; cat hdr2.txt
+          ls -l dl; du -h dl/pkg.bin; sha256sum dl/pkg.bin
+          echo "MAGIC:"; head -c 8 dl/pkg.bin | xxd
+      - name: rename
+        run: |
+          NAME=$(grep -i "content-disposition" hdr2.txt | sed -n 's/.*filename=\"\([^\"]*\)\".*/\1/p' | head -1)
+          echo "NAME=$NAME"
+          if [ -z "$NAME" ]; then NAME="package.bin"; fi
+          mv dl/pkg.bin "dl/$NAME"
+          ls -l dl
       - name: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete "${{ inputs.tag }}" --repo "${{ github.repository }}" --yes || true
-          gh release create "${{ inputs.tag }}" dl/* --repo "${{ github.repository }}" --title "mirror-${{ inputs.tag }}" --notes "auto mirror" || exit 1
+          gh release create "${{ inputs.tag }}" dl/* --repo "${{ github.repository }}" --title "mirror-${{ inputs.tag }}" --notes "auto mirror"
